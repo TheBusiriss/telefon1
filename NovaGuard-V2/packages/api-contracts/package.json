@@ -1,0 +1,5 @@
+{
+  "name": "@novaguard/api-contracts",
+  "version": "1.0.0",
+  "main": "src/events.ts"
+}

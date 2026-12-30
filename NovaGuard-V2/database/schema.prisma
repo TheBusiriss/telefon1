@@ -1,0 +1,450 @@
+generator client {
+  provider        = "prisma-client-js"
+  previewFeatures = ["postgresqlExtensions"]
+}
+
+datasource db {
+  provider   = "postgresql"
+  url        = env("DATABASE_URL")
+  extensions = [postgis]
+}
+
+enum UserRole {
+  OWNER
+  ADMIN
+  VIEWER
+}
+
+enum ManagementMode {
+  STANDARD_ANDROID
+  ANDROID_ENTERPRISE_MANAGED
+}
+
+enum CommandStatus {
+  PENDING
+  SENT
+  DELIVERED
+  AWAITING_APPROVAL
+  EXECUTING
+  COMPLETED
+  FAILED
+  EXPIRED
+  REJECTED
+  UNSUPPORTED
+}
+
+enum RemoteSupportStatus {
+  REQUESTED
+  AWAITING_DEVICE_CONSENT
+  ACTIVE
+  REJECTED
+  ENDED
+  EXPIRED
+}
+
+// 1. users
+model User {
+  id                  String    @id @default(uuid())
+  email               String    @unique
+  passwordHash        String    // Argon2id
+  fullName            String
+  role                UserRole  @default(OWNER)
+  emailVerified       Boolean   @default(false)
+  emailVerifyToken    String?
+  totpEnabled         Boolean   @default(false)
+  totpSecretEncrypted String?
+  failedLoginAttempts Int       @default(0)
+  lockedUntil         DateTime?
+  createdAt           DateTime  @default(now())
+  updatedAt           DateTime  @updatedAt
+
+  sessions              UserSession[]
+  devices               Device[]
+  commands              DeviceCommand[]
+  geofences             Geofence[]
+  notifications         Notification[]
+  securityEvents        SecurityEvent[]
+  auditLogs             AuditLog[]
+  settings              UserSetting?
+  pairingCodes          DevicePairingCode[]
+  lostModeSessions      LostModeSession[]
+  remoteSupportSessions RemoteSupportSession[]
+
+  @@map("users")
+}
+
+// 2. user_sessions
+model UserSession {
+  id               String    @id @default(uuid())
+  userId           String
+  refreshTokenHash String    @unique
+  deviceLabel      String
+  ipAddress        String?
+  userAgent        String?
+  isTrustedDevice  Boolean   @default(false)
+  revokedAt        DateTime?
+  expiresAt        DateTime
+  lastActiveAt     DateTime  @default(now())
+  createdAt        DateTime  @default(now())
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([userId, revokedAt])
+  @@map("user_sessions")
+}
+
+// 3. devices
+model Device {
+  id             String         @id @default(uuid())
+  userId         String
+  customName     String
+  brand          String?
+  model          String?
+  androidVersion String?
+  apiLevel       Int?
+  appVersion     String?
+  managementMode ManagementMode @default(STANDARD_ANDROID)
+  isOnline       Boolean        @default(false)
+  isLostMode     Boolean        @default(false)
+  lastOnlineAt   DateTime?
+  pairedAt       DateTime       @default(now())
+  revokedAt      DateTime?
+  createdAt      DateTime       @default(now())
+  updatedAt      DateTime       @updatedAt
+
+  user                  User                   @relation(fields: [userId], references: [id], onDelete: Cascade)
+  credentials           DeviceCredential?
+  status                DeviceStatus?
+  locations             DeviceLocation[]
+  commands              DeviceCommand[]
+  permissions           DevicePermission[]
+  capabilities          DeviceCapability?
+  lostModeSessions      LostModeSession[]
+  remoteSupportSessions RemoteSupportSession[]
+  geofences             Geofence[]
+  geofenceEvents        GeofenceEvent[]
+
+  @@index([userId, revokedAt])
+  @@map("devices")
+}
+
+// 4. device_credentials
+model DeviceCredential {
+  id                 String    @id @default(uuid())
+  deviceId           String    @unique
+  publicKeyPem       String    // Android Keystore EC/RSA public key
+  deviceSecretHash   String    // HMAC verification secret hash
+  fcmToken           String?
+  keyAttestationMeta Json?
+  rotatedAt          DateTime  @default(now())
+  createdAt          DateTime  @default(now())
+
+  device Device @relation(fields: [deviceId], references: [id], onDelete: Cascade)
+
+  @@map("device_credentials")
+}
+
+// 5. device_pairing_codes
+model DevicePairingCode {
+  id            String    @id @default(uuid())
+  userId        String
+  codeHash      String    @unique
+  qrNonce       String    @unique
+  method        String    // QR_CODE | ONE_TIME_CODE | ACCOUNT_LOGIN
+  expiresAt     DateTime
+  usedAt        DateTime?
+  pairedDeviceId String?
+  createdAt     DateTime  @default(now())
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([userId, expiresAt])
+  @@map("device_pairing_codes")
+}
+
+// 6. device_status
+model DeviceStatus {
+  id                    String   @id @default(uuid())
+  deviceId              String   @unique
+  batteryPercent        Int?
+  isCharging            Boolean?
+  batteryTempCelsius    Float?
+  wifiConnected         Boolean?
+  mobileDataConnected   Boolean?
+  connectionType        String   @default("UNAVAILABLE")
+  carrierName           String?
+  signalStrengthDbm     Int?
+  availableStorageBytes BigInt?
+  totalStorageBytes     BigInt?
+  updatedAt             DateTime @updatedAt
+
+  device Device @relation(fields: [deviceId], references: [id], onDelete: Cascade)
+
+  @@map("device_status")
+}
+
+// 7. device_locations (PostGIS geography point maintained via SQL migration & trigger)
+model DeviceLocation {
+  id                     String   @id @default(uuid())
+  deviceId               String
+  latitude               Float
+  longitude              Float
+  altitudeMeters         Float?
+  altitudeAccuracyMeters Float?
+  accuracyMeters         Float?
+  speedMps               Float?
+  bearingDegrees         Float?
+  compassHeadingDegrees  Float?
+  provider               String   @default("FUSED")
+  policyMode             String   @default("NORMAL")
+  recordedAt             DateTime
+  createdAt              DateTime @default(now())
+
+  device Device @relation(fields: [deviceId], references: [id], onDelete: Cascade)
+
+  @@index([deviceId, recordedAt(sort: Desc)])
+  @@map("device_locations")
+}
+
+// 8. device_commands
+model DeviceCommand {
+  id              String        @id @default(uuid())
+  deviceId        String
+  issuedByUserId  String
+  commandType     String
+  payload         Json?
+  status          CommandStatus @default(PENDING)
+  nonce           String        @unique
+  signatureHmac   String
+  requiresReauth  Boolean       @default(false)
+  expiresAt       DateTime
+  sentAt          DateTime?
+  deliveredAt     DateTime?
+  completedAt     DateTime?
+  createdAt       DateTime      @default(now())
+  updatedAt       DateTime      @updatedAt
+
+  device   Device                @relation(fields: [deviceId], references: [id], onDelete: Cascade)
+  issuedBy User                  @relation(fields: [issuedByUserId], references: [id], onDelete: Cascade)
+  results  DeviceCommandResult[]
+
+  @@index([deviceId, status, createdAt(sort: Desc)])
+  @@map("device_commands")
+}
+
+// 9. device_command_results
+model DeviceCommandResult {
+  id          String        @id @default(uuid())
+  commandId   String
+  status      CommandStatus
+  message     String?
+  details     Json?
+  reportedAt  DateTime      @default(now())
+
+  command DeviceCommand @relation(fields: [commandId], references: [id], onDelete: Cascade)
+
+  @@index([commandId])
+  @@map("device_command_results")
+}
+
+// 10. device_permissions
+model DevicePermission {
+  id             String   @id @default(uuid())
+  deviceId       String
+  permissionName String
+  isGranted      Boolean
+  checkedAt      DateTime @default(now())
+
+  device Device @relation(fields: [deviceId], references: [id], onDelete: Cascade)
+
+  @@unique([deviceId, permissionName])
+  @@map("device_permissions")
+}
+
+// 11. device_capabilities
+model DeviceCapability {
+  id                      String         @id @default(uuid())
+  deviceId                String         @unique
+  managementMode          ManagementMode @default(STANDARD_ANDROID)
+  canLocate               Boolean        @default(false)
+  canRingAlarm            Boolean        @default(false)
+  canLockDevice           Boolean        @default(false)
+  canBlockPowerOff        Boolean        @default(false)
+  canRestrictSettings     Boolean        @default(false)
+  canRemoteSupportScreen  Boolean        @default(false)
+  canRemoteSupportCamera  Boolean        @default(false)
+  canRemoteSupportMic     Boolean        @default(false)
+  updatedAt               DateTime       @updatedAt
+
+  device Device @relation(fields: [deviceId], references: [id], onDelete: Cascade)
+
+  @@map("device_capabilities")
+}
+
+// 12. lost_mode_sessions
+model LostModeSession {
+  id                     String    @id @default(uuid())
+  deviceId               String
+  activatedByUserId      String
+  isActive               Boolean   @default(true)
+  lostMessage            String?
+  emergencyContactNumber String?
+  eventTimeline          Json      @default("[]")
+  activatedAt            DateTime  @default(now())
+  deactivatedAt          DateTime?
+
+  device      Device @relation(fields: [deviceId], references: [id], onDelete: Cascade)
+  activatedBy User   @relation(fields: [activatedByUserId], references: [id], onDelete: Cascade)
+
+  @@index([deviceId, isActive])
+  @@map("lost_mode_sessions")
+}
+
+// 13. remote_support_sessions
+model RemoteSupportSession {
+  id                     String              @id @default(uuid())
+  deviceId               String
+  requestedByUserId      String
+  channelType            String              // SCREEN | FRONT_CAMERA | REAR_CAMERA | AUDIO
+  status                 RemoteSupportStatus @default(REQUESTED)
+  consentGrantedAt       DateTime?
+  visibleIndicatorActive Boolean             @default(false)
+  latencyMs              Int?
+  qualityTier            String              @default("UNAVAILABLE")
+  startedAt              DateTime?
+  endedAt                DateTime?
+  createdAt              DateTime            @default(now())
+
+  device      Device @relation(fields: [deviceId], references: [id], onDelete: Cascade)
+  requestedBy User   @relation(fields: [requestedByUserId], references: [id], onDelete: Cascade)
+
+  @@index([deviceId, status])
+  @@map("remote_support_sessions")
+}
+
+// 14. geofences
+model Geofence {
+  id            String   @id @default(uuid())
+  userId        String
+  deviceId      String?
+  name          String
+  latitude      Float
+  longitude     Float
+  radiusMeters  Float
+  notifyOnEnter Boolean  @default(true)
+  notifyOnExit  Boolean  @default(true)
+  isActive      Boolean  @default(true)
+  createdAt     DateTime @default(now())
+  updatedAt     DateTime @updatedAt
+
+  user   User            @relation(fields: [userId], references: [id], onDelete: Cascade)
+  device Device?         @relation(fields: [deviceId], references: [id], onDelete: SetNull)
+  events GeofenceEvent[]
+
+  @@index([userId, isActive])
+  @@map("geofences")
+}
+
+// 15. geofence_events
+model GeofenceEvent {
+  id          String   @id @default(uuid())
+  geofenceId  String
+  deviceId    String
+  eventType   String   // ENTER | EXIT
+  latitude    Float
+  longitude   Float
+  triggeredAt DateTime @default(now())
+
+  geofence Geofence @relation(fields: [geofenceId], references: [id], onDelete: Cascade)
+  device   Device   @relation(fields: [deviceId], references: [id], onDelete: Cascade)
+
+  @@index([deviceId, triggeredAt(sort: Desc)])
+  @@map("geofence_events")
+}
+
+// 16. notifications
+model Notification {
+  id        String    @id @default(uuid())
+  userId    String
+  deviceId  String?
+  category  String    // SECURITY | GEOFENCE | LOST_MODE | COMMAND | SYSTEM
+  severity  String    // INFO | WARNING | CRITICAL
+  title     String
+  body      String
+  readAt    DateTime?
+  createdAt DateTime  @default(now())
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([userId, readAt, createdAt(sort: Desc)])
+  @@map("notifications")
+}
+
+// 17. security_events
+model SecurityEvent {
+  id        String   @id @default(uuid())
+  userId    String
+  deviceId  String?
+  eventType String   // LOGIN_SUCCESS | LOGIN_FAILED | 2FA_ENABLED | SESSION_REVOKED | DEVICE_PAIRED | SENSITIVE_CMD
+  ipAddress String?
+  userAgent String?
+  metadata  Json?
+  createdAt DateTime @default(now())
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([userId, createdAt(sort: Desc)])
+  @@map("security_events")
+}
+
+// 18. audit_logs
+model AuditLog {
+  id         String   @id @default(uuid())
+  userId     String
+  deviceId   String?
+  action     String
+  targetType String
+  targetId   String?
+  ipAddress  String?
+  outcome    String   // SUCCESS | DENIED | FAILED
+  details    Json?
+  createdAt  DateTime @default(now())
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([userId, createdAt(sort: Desc)])
+  @@map("audit_logs")
+}
+
+// 19. user_settings
+model UserSetting {
+  id                    String   @id @default(uuid())
+  userId                String   @unique
+  language              String   @default("tr") // tr | en
+  theme                 String   @default("dark") // dark | light
+  locationRetentionDays Int      @default(90)
+  emailAlertsEnabled    Boolean  @default(true)
+  pushAlertsEnabled     Boolean  @default(true)
+  updatedAt             DateTime @updatedAt
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@map("user_settings")
+}
+
+// 20. app_releases (APK distribution & SHA-256 integrity verification)
+model AppRelease {
+  id              String   @id @default(uuid())
+  versionName     String   @unique
+  versionCode     Int      @unique
+  minAndroidApi   Int      @default(29)
+  apkFileName     String   @default("NovaGuard.apk")
+  apkSizeBytes    BigInt
+  sha256Checksum  String
+  changelogTr     String
+  changelogEn     String
+  isMandatory     Boolean  @default(false)
+  publishedAt     DateTime @default(now())
+
+  @@map("app_releases")
+}

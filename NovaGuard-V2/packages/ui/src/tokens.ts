@@ -1,0 +1,35 @@
+export const NOVAGUARD_DESIGN_TOKENS = {
+  colors: {
+    dark: {
+      bgCanvas: '#0B1120',
+      bgSurface: '#111827',
+      bgElevated: '#1E293B',
+      border: '#334155',
+      textPrimary: '#F8FAFC',
+      textSecondary: '#94A3B8',
+      accent: '#3B82F6',
+      accentHover: '#2563EB',
+      success: '#10B981',
+      warning: '#F59E0B',
+      danger: '#EF4444',
+    },
+    light: {
+      bgCanvas: '#F8FAFC',
+      bgSurface: '#FFFFFF',
+      bgElevated: '#F1F5F9',
+      border: '#E2E8F0',
+      textPrimary: '#0F172A',
+      textSecondary: '#475569',
+      accent: '#2563EB',
+      accentHover: '#1D4ED8',
+      success: '#059669',
+      warning: '#D97706',
+      danger: '#DC2626',
+    },
+  },
+  radii: {
+    sm: '6px',
+    md: '10px',
+    lg: '14px',
+  },
+} as const;

@@ -1,0 +1,5 @@
+<resources>
+    <string name="app_name">NovaGuard</string>
+    <string name="protected_status">Device Protected</string>
+    <string name="setup_welcome_title">NovaGuard Security</string>
+</resources>
